@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# context-check setup — idempotent. Installs (or upgrades) the context-usage
+# watchdog hook, registers it on UserPromptSubmit + Stop, then verifies.
+# Safe to run on every skill invocation; a wired machine is left untouched.
+#
+# Usage:
+#   setup.sh                 # install/verify for this user (~/.claude)
+#   setup.sh --project       # install/verify for this project ($CLAUDE_PROJECT_DIR/.claude)
+#   setup.sh --prune-legacy  # also delete the pre-per-session shared .watchdog.log
+#   setup.sh --status        # verify only, never write
+#
+# Exit codes: 0 = ready, 1 = blocked (see stderr).
+# Portable: macOS (bash 3.2, BSD tools) and Linux (bash 4/5, GNU tools). Needs jq.
+set -uo pipefail
+
+scope=global
+prune_legacy=0
+status_only=0
+
+for a in "$@"; do
+  case "$a" in
+    --project)      scope=project ;;
+    --global)       scope=global ;;
+    --prune-legacy) prune_legacy=1 ;;
+    --status)       status_only=1 ;;
+    -h|--help)      sed -n '2,12p' "$0"; exit 0 ;;
+    *) printf 'setup.sh: unknown option %s\n' "$a" >&2; exit 1 ;;
+  esac
+done
+
+say()  { printf '%s\n' "$*"; }
+fail() { printf 'context-check setup: %s\n' "$*" >&2; exit 1; }
+
+# --- 0. dependency (the hook parses the transcript with jq) ------------------
+command -v jq >/dev/null 2>&1 || fail "jq is required (brew install jq / apt install jq) — hook not installed."
+
+# --- 1. resolve scope --------------------------------------------------------
+skill_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || fail "cannot resolve skill directory"
+src="$skill_dir/hooks/context-check.sh"
+[ -f "$src" ] || fail "bundled hook missing at $src — reinstall the skill folder intact."
+
+if [ "$scope" = project ]; then
+  root="${CLAUDE_PROJECT_DIR:-$PWD}/.claude"
+  hook_cmd='"$CLAUDE_PROJECT_DIR"/.claude/hooks/context-check.sh'
+else
+  root="$HOME/.claude"
+  hook_cmd='"$HOME"/.claude/hooks/context-check.sh'
+fi
+dest="$root/hooks/context-check.sh"
+settings="$root/settings.json"
+
+# --- 2. hook script ----------------------------------------------------------
+hook_state=
+if [ ! -f "$dest" ]; then
+  if [ "$status_only" = 1 ]; then
+    hook_state="MISSING"
+  else
+    mkdir -p "$(dirname "$dest")" || fail "cannot create $(dirname "$dest")"
+    cp "$src" "$dest" && chmod +x "$dest" || fail "cannot write $dest"
+    hook_state="installed"
+  fi
+elif cmp -s "$src" "$dest"; then
+  chmod +x "$dest" 2>/dev/null || true
+  hook_state="up-to-date"
+else
+  if [ "$status_only" = 1 ]; then
+    hook_state="STALE (differs from bundled version)"
+  else
+    # Keep a timestamped copy of any local edit.
+    bak="$dest.bak-$(date '+%Y%m%dT%H%M%S')"
+    cp "$dest" "$bak" || fail "cannot back up existing hook to $bak"
+    cp "$src" "$dest" && chmod +x "$dest" || fail "cannot write $dest"
+    hook_state="upgraded (previous version kept at $bak)"
+  fi
+fi
+
+# --- 3. settings.json registration (leaves other hooks intact) --------------
+reg_state=
+if [ -f "$settings" ]; then
+  jq -e . "$settings" >/dev/null 2>&1 || fail "$settings is not valid JSON — fix it first; refusing to overwrite."
+fi
+
+registered_for() { # 0 if already registered for event $1
+  [ -f "$settings" ] || return 1
+  jq -e --arg c "$hook_cmd" --arg ev "$1" \
+    '[(.hooks[$ev] // [])[]?.hooks[]?.command] | any(. == $c)' "$settings" >/dev/null 2>&1
+}
+
+missing=
+for ev in UserPromptSubmit Stop; do
+  registered_for "$ev" || missing="${missing:+$missing }$ev"
+done
+
+if [ -z "$missing" ]; then
+  reg_state="already registered (UserPromptSubmit + Stop)"
+elif [ "$status_only" = 1 ]; then
+  reg_state="NOT registered for: $missing"
+else
+  mkdir -p "$root" || fail "cannot create $root"
+  [ -f "$settings" ] || printf '{}\n' > "$settings"
+  cp "$settings" "$settings.bak-$(date '+%Y%m%dT%H%M%S')" || fail "cannot back up $settings"
+  tmp="$settings.tmp.$$"
+  jq --arg c "$hook_cmd" '
+    def ensure(ev):
+      .hooks[ev] = ((.hooks[ev] // []) as $cur
+        | if [$cur[]?.hooks[]?.command] | any(. == $c) then $cur
+          else $cur + [{hooks:[{type:"command", command:$c, timeout:10,
+                                statusMessage:"Checking context usage"}]}] end);
+    ensure("UserPromptSubmit") | ensure("Stop")
+  ' "$settings" > "$tmp" || { rm -f "$tmp"; fail "jq failed editing $settings"; }
+  jq -e . "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; fail "refusing to write malformed $settings"; }
+  mv "$tmp" "$settings" || fail "cannot replace $settings"
+  reg_state="registered for: $missing"
+fi
+
+# --- 4. legacy shared log (pre-per-session versions used one file) ----------
+legacy_note=
+for d in "$root/hooks" "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/hooks"; do
+  [ -f "$d/.watchdog.log" ] || continue
+  if [ "$prune_legacy" = 1 ] && [ "$status_only" != 1 ]; then
+    rm -f "$d/.watchdog.log" && legacy_note="removed legacy shared log $d/.watchdog.log"
+  else
+    legacy_note="legacy shared log present: $d/.watchdog.log ($(du -h "$d/.watchdog.log" | cut -f1)) — unused now; re-run with --prune-legacy to delete"
+  fi
+done
+
+# --- 5. report ---------------------------------------------------------------
+say "context-check ($scope scope)"
+say "  hook:     $dest — $hook_state"
+say "  settings: $settings — $reg_state"
+[ -n "$legacy_note" ] && say "  note:     $legacy_note"
+
+logdir="${CLAUDE_PROJECT_DIR:-$PWD}/.claude/hooks"
+sid="${CLAUDE_CODE_SESSION_ID:-}"
+if [ -n "$sid" ] && [ -f "$logdir/.watchdog-$sid.log" ]; then
+  say "  log:      $logdir/.watchdog-$sid.log — $(tail -n 1 "$logdir/.watchdog-$sid.log")"
+else
+  newest=$(ls -t "$logdir"/.watchdog-*.log 2>/dev/null | head -n 1)
+  if [ -n "$newest" ]; then
+    say "  log:      no line for this session yet; newest is $(basename "$newest")"
+  else
+    say "  log:      none yet — the hook writes its first line on the next prompt or turn end."
+  fi
+fi
+
+case "$hook_state$reg_state" in
+  *MISSING*|*NOT\ registered*|*STALE*) exit 1 ;;
+esac
+exit 0
