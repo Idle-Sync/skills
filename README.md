@@ -27,9 +27,17 @@ npx skills add Idle-Sync/skills/context-check
 Install into the current project (the default) or for your whole user account:
 
 ```
-npx skills add Idle-Sync/skills/context-check          # project: ./.claude/skills/
-npx skills add Idle-Sync/skills/context-check --global  # user: ~/.claude/skills/
+npx skills add Idle-Sync/skills/context-check           # project
+npx skills add Idle-Sync/skills/context-check --global  # user account
 ```
+
+The CLI keeps the real files in an agent-neutral location and links them into each
+agent's own directory, so one install serves every tool you have:
+
+| Scope | Files land in | Claude Code sees them at |
+|---|---|---|
+| Project | `./.agents/skills/<skill-name>/` | `./.claude/skills/<skill-name>` (symlink) |
+| `--global` | `~/.agents/skills/<skill-name>/` | `~/.claude/skills/<skill-name>` (symlink) |
 
 Other useful forms:
 
@@ -42,7 +50,7 @@ npx skills update                             # pull newer versions
 npx skills remove                             # uninstall interactively
 ```
 
-By default the CLI symlinks the skill into the agent's directory; `--copy` writes real files instead, which is what you want if you plan to edit the skill locally.
+Pass `--copy` to write real files into each agent directory instead of symlinks — do that if you plan to edit your copy of the skill, since editing through a symlink changes the shared original.
 
 ### Manually
 
@@ -69,6 +77,8 @@ Copy the **whole folder**, not just `SKILL.md` — skills here ship supporting f
 |---|---|---|
 | Personal | `~/.claude/skills/<skill-name>/SKILL.md` | all your projects |
 | Project | `<repo>/.claude/skills/<skill-name>/SKILL.md` | that repo, for everyone who clones it |
+
+Those are the paths Claude Code reads, whether the entry is a real directory (manual install) or a symlink (CLI install).
 
 If the same skill name exists in both, the **personal** one wins. Project skills also load from `.claude/skills/` in any parent directory up to the repo root, so starting the agent in a subdirectory still picks them up.
 
