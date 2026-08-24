@@ -10,7 +10,8 @@
 #   setup.sh --status        # verify only, never write
 #
 # Exit codes: 0 = ready, 1 = blocked (see stderr).
-# Portable: macOS (bash 3.2, BSD tools) and Linux (bash 4/5, GNU tools). Needs jq.
+# Portable: macOS (bash 3.2, BSD tools), Linux (bash 4/5, GNU tools), and Windows
+# via WSL or Git Bash. Needs jq. Not supported on PowerShell-only Windows.
 set -uo pipefail
 
 scope=global
@@ -34,13 +35,23 @@ fail() { printf 'context-check setup: %s\n' "$*" >&2; exit 1; }
 # --- 0. dependency (the hook parses the transcript with jq) ------------------
 command -v jq >/dev/null 2>&1 || fail "jq is required (brew install jq / apt install jq) — hook not installed."
 
-# --- 1. resolve scope --------------------------------------------------------
+# --- 1. platform ------------------------------------------------------------
+# Git Bash / MSYS receives Windows-style paths in CLAUDE_PROJECT_DIR; normalize
+# the separators before using them as shell paths.
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  MINGW*|MSYS*|CYGWIN*) is_win=1 ;;
+  *)                    is_win=0 ;;
+esac
+winpath() { if [ "$is_win" = 1 ]; then printf '%s' "$1" | tr '\\' '/'; else printf '%s' "$1"; fi; }
+proj=$(winpath "${CLAUDE_PROJECT_DIR:-$PWD}")
+
+# --- 2. resolve scope --------------------------------------------------------
 skill_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || fail "cannot resolve skill directory"
 src="$skill_dir/hooks/context-check.sh"
 [ -f "$src" ] || fail "bundled hook missing at $src — reinstall the skill folder intact."
 
 if [ "$scope" = project ]; then
-  root="${CLAUDE_PROJECT_DIR:-$PWD}/.claude"
+  root="$proj/.claude"
   hook_cmd='"$CLAUDE_PROJECT_DIR"/.claude/hooks/context-check.sh'
 else
   root="$HOME/.claude"
@@ -49,7 +60,7 @@ fi
 dest="$root/hooks/context-check.sh"
 settings="$root/settings.json"
 
-# --- 2. hook script ----------------------------------------------------------
+# --- 3. hook script ---------------------------------------------------------
 hook_state=
 if [ ! -f "$dest" ]; then
   if [ "$status_only" = 1 ]; then
@@ -74,16 +85,17 @@ else
   fi
 fi
 
-# --- 3. settings.json registration (leaves other hooks intact) --------------
+# --- 4. settings.json registration (leaves other hooks intact) --------------
 reg_state=
 if [ -f "$settings" ]; then
   jq -e . "$settings" >/dev/null 2>&1 || fail "$settings is not valid JSON — fix it first; refusing to overwrite."
 fi
 
-registered_for() { # 0 if already registered for event $1
+registered_for() { # 0 if event $1 already has our command pinned to shell "bash"
   [ -f "$settings" ] || return 1
   jq -e --arg c "$hook_cmd" --arg ev "$1" \
-    '[(.hooks[$ev] // [])[]?.hooks[]?.command] | any(. == $c)' "$settings" >/dev/null 2>&1
+    '[(.hooks[$ev] // [])[]?.hooks[]? | select(.command == $c) | .shell] | any(. == "bash")' \
+    "$settings" >/dev/null 2>&1
 }
 
 missing=
@@ -103,8 +115,10 @@ else
   jq --arg c "$hook_cmd" '
     def ensure(ev):
       .hooks[ev] = ((.hooks[ev] // []) as $cur
-        | if [$cur[]?.hooks[]?.command] | any(. == $c) then $cur
-          else $cur + [{hooks:[{type:"command", command:$c, timeout:10,
+        | if [$cur[]?.hooks[]?.command] | any(. == $c)
+          then ($cur | map(.hooks = ((.hooks // [])
+                 | map(if .command == $c then .shell = "bash" else . end))))
+          else $cur + [{hooks:[{type:"command", command:$c, shell:"bash", timeout:10,
                                 statusMessage:"Checking context usage"}]}] end);
     ensure("UserPromptSubmit") | ensure("Stop")
   ' "$settings" > "$tmp" || { rm -f "$tmp"; fail "jq failed editing $settings"; }
@@ -113,9 +127,9 @@ else
   reg_state="registered for: $missing"
 fi
 
-# --- 4. legacy shared log (pre-per-session versions used one file) ----------
+# --- 5. legacy shared log (pre-per-session versions used one file) ----------
 legacy_note=
-for d in "$root/hooks" "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/hooks"; do
+for d in "$root/hooks" "$proj/.claude/hooks"; do
   [ -f "$d/.watchdog.log" ] || continue
   if [ "$prune_legacy" = 1 ] && [ "$status_only" != 1 ]; then
     rm -f "$d/.watchdog.log" && legacy_note="removed legacy shared log $d/.watchdog.log"
@@ -124,13 +138,14 @@ for d in "$root/hooks" "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/hooks"; do
   fi
 done
 
-# --- 5. report ---------------------------------------------------------------
+# --- 6. report --------------------------------------------------------------
 say "context-check ($scope scope)"
+[ "$is_win" = 1 ] && say "  platform: Windows/Git Bash — the hook is registered with shell:\"bash\"." 
 say "  hook:     $dest — $hook_state"
 say "  settings: $settings — $reg_state"
 [ -n "$legacy_note" ] && say "  note:     $legacy_note"
 
-logdir="${CLAUDE_PROJECT_DIR:-$PWD}/.claude/hooks"
+logdir="$proj/.claude/hooks"
 sid="${CLAUDE_CODE_SESSION_ID:-}"
 if [ -n "$sid" ] && [ -f "$logdir/.watchdog-$sid.log" ]; then
   say "  log:      $logdir/.watchdog-$sid.log — $(tail -n 1 "$logdir/.watchdog-$sid.log")"

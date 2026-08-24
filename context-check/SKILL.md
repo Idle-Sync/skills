@@ -15,7 +15,14 @@ concurrent sessions never mix lines.
 
 ## Requirements
 
-macOS or Linux, `bash` 3.2+ (macOS system bash included), and `jq`. No GNU-only tools.
+`bash` 3.2+ (macOS system bash included) and `jq`. No GNU-only tools.
+
+| Platform | Status |
+|---|---|
+| macOS, Linux | Supported. |
+| Windows + WSL 1/2 | Supported — a Linux environment. |
+| Windows native + [Git for Windows](https://git-scm.com/downloads/win) | Supported. Claude Code runs `command` hooks through Git Bash, and `setup.sh` registers the hook with `shell: "bash"` so it is never routed to PowerShell. Install `jq` separately (`winget install jqlang.jq`) — Git for Windows does not bundle it. |
+| Windows native without Git Bash | **Not supported.** Claude Code falls back to PowerShell, which cannot run a `.sh` hook. Install Git for Windows or use WSL. |
 
 ## Step 1 — Ensure the hook exists
 

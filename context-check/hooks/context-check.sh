@@ -49,6 +49,10 @@ event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null)
 # The log dir may not exist in projects without their own .claude/hooks — create it.
 sid=$(printf '%s' "$input" | jq -r '.session_id // "unknown"' 2>/dev/null)
 logdir="${CLAUDE_PROJECT_DIR:-.}/.claude/hooks"
+# Git Bash / MSYS gets Windows-style paths; normalize separators.
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  MINGW*|MSYS*|CYGWIN*) logdir=$(printf '%s' "$logdir" | tr '\\' '/') ;;
+esac
 mkdir -p "$logdir" 2>/dev/null || true
 printf '%s %s %s%% (%s tokens, window %s, %s)\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "${event:-?}" "$pct" "$used" "$window" "${model:-unknown-model}" \
   >> "$logdir/.watchdog-${sid}.log" 2>/dev/null || true
