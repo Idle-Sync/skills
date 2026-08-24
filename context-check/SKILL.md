@@ -15,22 +15,39 @@ concurrent sessions never mix lines.
 
 ## Requirements
 
-`bash` 3.2+ (macOS system bash included) and `jq`. No GNU-only tools.
+`jq` is needed only for the bash hook. The PowerShell hook has no dependencies
+beyond Windows PowerShell 5.1, which ships with Windows 10 1809+ and Windows 11.
 
-| Platform | Status |
-|---|---|
-| macOS, Linux | Supported. |
-| Windows + WSL 1/2 | Supported — a Linux environment. |
-| Windows native + [Git for Windows](https://git-scm.com/downloads/win) | Supported. Claude Code runs `command` hooks through Git Bash, and `setup.sh` registers the hook with `shell: "bash"` so it is never routed to PowerShell. Install `jq` separately (`winget install jqlang.jq`) — Git for Windows does not bundle it. |
-| Windows native without Git Bash | **Not supported.** Claude Code falls back to PowerShell, which cannot run a `.sh` hook. Install Git for Windows or use WSL. |
+| Platform | Hook used | Notes |
+|---|---|---|
+| macOS, Linux | `hooks/context-check.sh` | `bash` 3.2+ (macOS system bash included) and `jq`. No GNU-only tools. |
+| Windows + WSL 1/2 | `hooks/context-check.sh` | A Linux environment; same as above. |
+| Windows native + [Git for Windows](https://git-scm.com/downloads/win) | `hooks/context-check.sh` | Registered with `shell: "bash"` so it is never routed to PowerShell. Install `jq` separately (`winget install jqlang.jq`). |
+| Windows native, no Git Bash | `hooks/context-check.ps1` | Registered as `powershell.exe -NoProfile -ExecutionPolicy Bypass -File …`. No `jq`, no Git for Windows. |
+
+Register **one** hook per machine, not both — they write to the same log, so a
+double registration produces two lines per event. `setup.ps1` warns when it sees
+the bash hook already registered.
 
 ## Step 1 — Ensure the hook exists
 
 Run this first, every invocation:
 
+On macOS, Linux, WSL, or Git Bash — anywhere the Bash tool is available:
+
 ```bash
 SK=$(ls -d "$HOME/.claude/skills/context-check" "${CLAUDE_PROJECT_DIR:-.}/.claude/skills/context-check" 2>/dev/null | head -n 1)
 bash "$SK/scripts/setup.sh"
+```
+
+On native Windows **without** Git Bash, where the harness gives you the
+PowerShell tool instead of Bash, run the PowerShell installer — same behaviour,
+same log format:
+
+```powershell
+$sk = @("$env:USERPROFILE\.claude\skills\context-check", "$env:CLAUDE_PROJECT_DIR\.claude\skills\context-check") |
+      Where-Object { Test-Path $_ } | Select-Object -First 1
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$sk\scripts\setup.ps1"
 ```
 
 It is idempotent: on an already-wired machine it prints `up-to-date` / `already registered`
