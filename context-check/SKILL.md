@@ -1,6 +1,11 @@
 ---
 name: context-check
-description: Report REAL context-window usage from the watchdog hook — invoke whenever asked to "check context", before deciding to close out/hand off, or when unsure how full the window is. Reads the actual token count instead of estimating. Self-installing: the first invocation on a machine wires up the hook that produces the number.
+description: >-
+  Report REAL context-window usage from the watchdog hook — invoke whenever asked
+  to "check context", before deciding to close out or hand off, or when unsure how
+  full the window is. Reads the actual token count instead of estimating.
+  Self-installing: the first invocation on a machine wires up the hook that
+  produces the number.
 ---
 
 # context-check — read real context usage, don't guess
