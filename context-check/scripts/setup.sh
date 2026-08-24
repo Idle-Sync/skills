@@ -45,6 +45,12 @@ esac
 winpath() { if [ "$is_win" = 1 ]; then printf '%s' "$1" | tr '\\' '/'; else printf '%s' "$1"; fi; }
 proj=$(winpath "${CLAUDE_PROJECT_DIR:-$PWD}")
 
+# jq may be a native Windows binary; MSYS argument conversion then rewrites
+# --arg values that look like POSIX paths (e.g. "$HOME"/... gains a
+# C:/Program Files/Git prefix). Disable conversion for jq calls and feed the
+# file via stdin so no path argument needs converting.
+jqx() { if [ "$is_win" = 1 ]; then MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' jq "$@"; else jq "$@"; fi; }
+
 # --- 2. resolve scope --------------------------------------------------------
 skill_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || fail "cannot resolve skill directory"
 src="$skill_dir/hooks/context-check.sh"
@@ -88,14 +94,14 @@ fi
 # --- 4. settings.json registration (leaves other hooks intact) --------------
 reg_state=
 if [ -f "$settings" ]; then
-  jq -e . "$settings" >/dev/null 2>&1 || fail "$settings is not valid JSON — fix it first; refusing to overwrite."
+  jqx -e . < "$settings" >/dev/null 2>&1 || fail "$settings is not valid JSON — fix it first; refusing to overwrite."
 fi
 
 registered_for() { # 0 if event $1 already has our command pinned to shell "bash"
   [ -f "$settings" ] || return 1
-  jq -e --arg c "$hook_cmd" --arg ev "$1" \
+  jqx -e --arg c "$hook_cmd" --arg ev "$1" \
     '[(.hooks[$ev] // [])[]?.hooks[]? | select(.command == $c) | .shell] | any(. == "bash")' \
-    "$settings" >/dev/null 2>&1
+    < "$settings" >/dev/null 2>&1
 }
 
 missing=
@@ -112,7 +118,7 @@ else
   [ -f "$settings" ] || printf '{}\n' > "$settings"
   cp "$settings" "$settings.bak-$(date '+%Y%m%dT%H%M%S')" || fail "cannot back up $settings"
   tmp="$settings.tmp.$$"
-  jq --arg c "$hook_cmd" '
+  jqx --arg c "$hook_cmd" '
     def ensure(ev):
       .hooks[ev] = ((.hooks[ev] // []) as $cur
         | if [$cur[]?.hooks[]?.command] | any(. == $c)
@@ -121,8 +127,8 @@ else
           else $cur + [{hooks:[{type:"command", command:$c, shell:"bash", timeout:10,
                                 statusMessage:"Checking context usage"}]}] end);
     ensure("UserPromptSubmit") | ensure("Stop")
-  ' "$settings" > "$tmp" || { rm -f "$tmp"; fail "jq failed editing $settings"; }
-  jq -e . "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; fail "refusing to write malformed $settings"; }
+  ' < "$settings" > "$tmp" || { rm -f "$tmp"; fail "jq failed editing $settings"; }
+  jqx -e . < "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; fail "refusing to write malformed $settings"; }
   mv "$tmp" "$settings" || fail "cannot replace $settings"
   reg_state="registered for: $missing"
 fi
@@ -145,12 +151,22 @@ say "  hook:     $dest — $hook_state"
 say "  settings: $settings — $reg_state"
 [ -n "$legacy_note" ] && say "  note:     $legacy_note"
 
-logdir="$proj/.claude/hooks"
+# The hook logs under the project's .claude/hooks; when CLAUDE_PROJECT_DIR is
+# unset (some harnesses don't export it) $proj falls back to $PWD, which can be
+# anywhere — so also look next to the installed hook ($root/hooks).
 sid="${CLAUDE_CODE_SESSION_ID:-}"
-if [ -n "$sid" ] && [ -f "$logdir/.watchdog-$sid.log" ]; then
-  say "  log:      $logdir/.watchdog-$sid.log — $(tail -n 1 "$logdir/.watchdog-$sid.log")"
+logline=
+if [ -n "$sid" ]; then
+  for logdir in "$proj/.claude/hooks" "$root/hooks"; do
+    [ -f "$logdir/.watchdog-$sid.log" ] || continue
+    logline="$logdir/.watchdog-$sid.log — $(tail -n 1 "$logdir/.watchdog-$sid.log")"
+    break
+  done
+fi
+if [ -n "$logline" ]; then
+  say "  log:      $logline"
 else
-  newest=$(ls -t "$logdir"/.watchdog-*.log 2>/dev/null | head -n 1)
+  newest=$(ls -t "$proj/.claude/hooks"/.watchdog-*.log "$root/hooks"/.watchdog-*.log 2>/dev/null | head -n 1)
   if [ -n "$newest" ]; then
     say "  log:      no line for this session yet; newest is $(basename "$newest")"
   else
