@@ -52,6 +52,24 @@ npx skills remove                             # uninstall interactively
 
 Pass `--copy` to write real files into each agent directory instead of symlinks — do that if you plan to edit your copy of the skill, since editing through a symlink changes the shared original.
 
+### If the install looks stuck
+
+It is almost certainly finished. A normal run takes two to four seconds, cold npm cache or warm; the only network-bound step is `Cloning repository…`.
+
+The CLI draws progress as an animated spinner using cursor-control escape sequences, and has no line-by-line output mode — `CI=1` and `NO_COLOR=1` do not change it. So:
+
+- Piped or captured — an agent's shell tool, a CI log — nothing appears until the process exits.
+- In a terminal that does not handle those escapes, the cursor is hidden and each frame overwrites the previous one, so a working run looks like a frozen blank line.
+
+Pass `--yes` and no prompt can block it. To check the result without watching a spinner:
+
+```
+npx skills list
+ls .agents/skills .claude/skills        # or ~/.agents/skills with --global
+```
+
+If it genuinely does not return, skip the CLI and copy the folder by hand — the manual route below has no spinner and no network step beyond the clone.
+
 ### Manually
 
 Clone the repo and copy the skill folder into whichever directory should own it:
